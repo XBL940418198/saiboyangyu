@@ -191,6 +191,8 @@ esptool.py --chip esp32s3 --port COM3 --before usb_reset \
 - WiFi 链路波动大时 OTA 可能中断；中断不会变砖（启动分区不切换），但需要断电重启
 - 生长进度最多丢 1 分钟（NVS 写入做了 60 秒限流）
 - 一次投喂固定 4 颗鱼食，不支持撒更多
+- **PlatformIO 构建路径沿用项目自带配置，未在 8 MB 模组上实测**；已实测通过的是
+  上面 arduino-cli 那条命令（ESP32 core 2.0.17 + ESP32-S3 N8R8）
 
 ## 许可证
 
