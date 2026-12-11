@@ -1,0 +1,11 @@
+* text=auto eol=lf
+
+*.bin binary
+*.jpg binary
+*.jpeg binary
+*.png binary
+*.gif binary
+
+*.h   text
+*.cpp text
+*.md  text

@@ -1,0 +1,26 @@
+# 本地编辑器 / 工具
+.vscode/
+.idea/
+*.swp
+*~
+
+# 构建产物
+.pio/
+.pioenvs/
+.piolibdeps/
+build/
+compile_commands.json
+*.o
+*.d
+*.map
+*.elf
+
+# 本项目的工作区元数据
+.workbuddy/
+
+# 日志与临时文件
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+desktop.ini
