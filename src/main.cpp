@@ -3,6 +3,7 @@
 #include "display.h"
 #include "interaction.h"
 #include "network.h"
+#include "sdcard.h"
 #include "splash.h"
 
 #include <Arduino.h>
@@ -19,6 +20,9 @@ void setup()
     // The onboard WS2812 can retain its last color across a software reset.
     neopixelWrite(39, 0, 0, 0);
     Serial.begin(115200);
+
+    // 没插卡不影响任何功能，只是位图场景不可用
+    startSdCard();
 
     if (!startDisplay())
         return;

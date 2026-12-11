@@ -3,8 +3,9 @@
 #include "interaction.h"
 #include "aquarium_fish.h"
 #include "fish_names.h"
-#include "scene_neon.h"
-#include "scene_reef.h"
+#include "sdcard.h"
+
+#include <SD_MMC.h>
 
 #include <Preferences.h>
 
@@ -106,7 +107,7 @@ struct Particle
 
 // 底部场景。前 6 个全部程序化绘制不占 flash；Neon 是用户提供的位图背景，
 // 存成 RLE 后只有 10 KB，开机解到 PSRAM 里当静态图层用。
-enum class SceneId : uint8_t { Seaweed, Coral, Wreck, Treasure, Dunes, Bare, Neon, Reef, Count };
+enum class SceneId : uint8_t { Seaweed, Coral, Wreck, Treasure, Dunes, Bare, Neon, Reef, Robot, Bear, Helmet, Count };
 constexpr uint8_t SceneCount = static_cast<uint8_t>(SceneId::Count);
 static_assert(SceneCount == AquariumSceneCount, "场景数量和 aquarium.h 里的声明不一致");
 
@@ -597,11 +598,65 @@ void drawDunes(lv_draw_ctx_t *ctx, lv_draw_rect_dsc_t &dsc)
     }
 }
 
-// ---- 位图背景：flash 里存 RLE，开机解进 PSRAM 当静态 / 动画图层 ----
+// ---- 位图场景：图存在 SD 卡上，flash 只放代码 ----
+//
+// 文件格式（/scenes/*.bin，全部小端）：
+//   0   "CFSC"
+//   4   u16 帧数
+//   6   u16 每帧毫秒
+//   8   u16 宽（240）
+//   10  u16 高（240）
+//   12  u32 偏移表[帧数]      偏移相对「数据区起点」
+//   ... RLE 数据区            每项 3 字节：颜色低/高 + 连续像素数
+//
+// 换帧时只读一帧的 RLE（十几到几十 KB），解码进 PSRAM 画布再整块重绘，
+// 不占 flash，也不像整帧 115 KB 那样把 loop 卡住。
+
+struct SdSceneSpec
+{
+    const char *path;
+    uint8_t frames;
+    uint16_t frameMs;
+};
+
+constexpr SdSceneSpec SdScenes[] = {
+    {"/scenes/neon.bin", 1, 0},      // 霓虹，静态
+    {"/scenes/reef.bin", 8, 180},    // 珊瑚礁循环
+    {"/scenes/robot.bin", 8, 170},   // 机器人
+    {"/scenes/bear.bin", 8, 170},    // 布偶熊
+    {"/scenes/helmet.bin", 8, 170},  // 潜水头盔
+};
+constexpr uint8_t SdSceneCount = sizeof(SdScenes) / sizeof(SdScenes[0]);
+constexpr uint32_t SdHeaderSize = 12;
+constexpr uint32_t SdBlobLimit = 64 * 1024;
+
+static_assert(static_cast<uint8_t>(SceneId::Count) - static_cast<uint8_t>(SceneId::Neon) == SdSceneCount,
+              "位图场景数量和 SdScenes 表对不上");
+
+File sdSceneFile;
+int8_t sdSceneOpen = -1;
+uint8_t *sdBlob = nullptr;
+
+constexpr uint8_t SceneIndex(SceneId id)
+{
+    return static_cast<uint8_t>(id);
+}
+
+bool isBitmapScene(uint8_t scene)
+{
+    return scene >= SceneIndex(SceneId::Neon) && scene < SceneIndex(SceneId::Count);
+}
+
+const SdSceneSpec *sdSpecFor(uint8_t scene)
+{
+    if (!isBitmapScene(scene))
+        return nullptr;
+    return &SdScenes[scene - SceneIndex(SceneId::Neon)];
+}
 
 void decodeRleInto(uint16_t *buffer, const uint8_t *source, uint32_t size)
 {
-    const size_t pixels = static_cast<size_t>(SceneNeonWidth) * SceneNeonHeight;
+    constexpr size_t pixels = 240u * 240u;
     size_t out = 0;
     for (uint32_t i = 0; i + 2 < size && out < pixels; i += 3)
     {
@@ -612,35 +667,84 @@ void decodeRleInto(uint16_t *buffer, const uint8_t *source, uint32_t size)
     }
 }
 
-uint32_t reefFrameSize(uint8_t frame)
+uint32_t readU32(File &file)
 {
-    const uint32_t begin = SceneReefOffsets[frame];
-    const uint32_t end =
-        (frame + 1 < SceneReefFrameCount) ? SceneReefOffsets[frame + 1] : SceneReefSize;
-    return end - begin;
+    uint8_t raw[4] = {0, 0, 0, 0};
+    file.read(raw, 4);
+    return static_cast<uint32_t>(raw[0]) | (static_cast<uint32_t>(raw[1]) << 8) |
+           (static_cast<uint32_t>(raw[2]) << 16) | (static_cast<uint32_t>(raw[3]) << 24);
 }
 
-void showBitmap(Aquarium &aquarium, const uint8_t *source, uint32_t size)
+bool openSdScene(uint8_t index)
 {
-    if (!aquarium.bgBuffer || !aquarium.bgObj)
-        return;
-    decodeRleInto(reinterpret_cast<uint16_t *>(aquarium.bgBuffer), source, size);
-    lv_obj_invalidate(aquarium.bgObj); // 画布内容变了，必须整块重绘
+    if (!sdCardReady() || index >= SdSceneCount)
+        return false;
+    if (sdSceneOpen == static_cast<int8_t>(index) && sdSceneFile)
+        return true;
+
+    if (sdSceneFile)
+        sdSceneFile.close();
+    sdSceneOpen = -1;
+    sdSceneFile = SD_MMC.open(SdScenes[index].path, FILE_READ);
+    if (!sdSceneFile)
+        return false;
+    sdSceneOpen = static_cast<int8_t>(index);
+    return true;
+}
+
+bool showSdFrame(Aquarium &aquarium, uint8_t scene, uint8_t frame)
+{
+    const SdSceneSpec *spec = sdSpecFor(scene);
+    if (!spec || !aquarium.bgBuffer || !aquarium.bgObj || !sdBlob)
+        return false;
+    if (frame >= spec->frames)
+        return false;
+
+    const uint8_t index = static_cast<uint8_t>(scene - SceneIndex(SceneId::Neon));
+    if (!openSdScene(index))
+        return false;
+
+    const uint32_t frames = spec->frames;
+    const uint32_t dataBase = SdHeaderSize + 4u * frames;
+
+    if (!sdSceneFile.seek(SdHeaderSize + 4u * frame))
+        return false;
+    const uint32_t begin = readU32(sdSceneFile);
+    uint32_t end = static_cast<uint32_t>(sdSceneFile.size()) - dataBase;
+    if (frame + 1 < frames)
+    {
+        if (!sdSceneFile.seek(SdHeaderSize + 4u * (frame + 1)))
+            return false;
+        end = readU32(sdSceneFile);
+    }
+    if (end <= begin || end - begin > SdBlobLimit)
+        return false;
+
+    const uint32_t size = end - begin;
+    if (!sdSceneFile.seek(dataBase + begin))
+        return false;
+    if (sdSceneFile.read(sdBlob, size) != size)
+        return false;
+
+    decodeRleInto(reinterpret_cast<uint16_t *>(aquarium.bgBuffer), sdBlob, size);
+    lv_obj_invalidate(aquarium.bgObj); // 画布变了，必须整块重绘
+    return true;
 }
 
 bool buildBitmapBackground(Aquarium &aquarium)
 {
-    const size_t pixels = static_cast<size_t>(SceneNeonWidth) * SceneNeonHeight;
+    constexpr size_t pixels = 240u * 240u;
     aquarium.bgBuffer =
         static_cast<uint8_t *>(heap_caps_malloc(pixels * sizeof(uint16_t), MALLOC_CAP_SPIRAM));
-    if (!aquarium.bgBuffer)
+    sdBlob = static_cast<uint8_t *>(heap_caps_malloc(SdBlobLimit, MALLOC_CAP_SPIRAM));
+    if (!aquarium.bgBuffer || !sdBlob)
         return false;
 
     aquarium.bgDsc.header.cf = LV_IMG_CF_TRUE_COLOR;
     aquarium.bgDsc.header.always_zero = 0;
     aquarium.bgDsc.header.reserved = 0;
-    aquarium.bgDsc.header.w = SceneNeonWidth;
-    aquarium.bgDsc.header.h = SceneNeonHeight;
+    aquarium.bgDsc.header.w = 240;
+    aquarium.bgDsc.header.h = 240;
     aquarium.bgDsc.data_size = pixels * sizeof(uint16_t);
     aquarium.bgDsc.data = aquarium.bgBuffer;
 
@@ -654,28 +758,25 @@ bool buildBitmapBackground(Aquarium &aquarium)
     return true;
 }
 
-// 切到某个场景时决定位图图层是否显示、显示哪一帧。
+// 切场景时决定位图图层是否显示、显示哪一帧。
 void applySceneLayer(Aquarium &aquarium)
 {
     if (!aquarium.bgObj)
         return;
 
-    if (aquarium.scene != SceneId::Neon && aquarium.scene != SceneId::Reef)
+    const uint8_t scene = SceneIndex(aquarium.scene);
+    const SdSceneSpec *spec = sdSpecFor(scene);
+    if (!spec)
     {
         lv_obj_add_flag(aquarium.bgObj, LV_OBJ_FLAG_HIDDEN);
         return;
     }
 
     lv_obj_clear_flag(aquarium.bgObj, LV_OBJ_FLAG_HIDDEN);
-    if (aquarium.scene == SceneId::Neon)
-    {
-        showBitmap(aquarium, SceneNeonRle, SceneNeonRleSize);
-        return;
-    }
-
     aquarium.bgFrame = 0;
-    aquarium.bgFrameTimer = SceneReefFrameMs * 0.001f;
-    showBitmap(aquarium, SceneReefRle + SceneReefOffsets[0], reefFrameSize(0));
+    aquarium.bgFrameTimer = spec->frameMs * 0.001f;
+    if (!showSdFrame(aquarium, scene, 0))
+        logAquariumEvent("sd scene unavailable", scene); // 没插卡或文件缺失，保持黑底
 }
 
 // 挂在屏幕的 DRAW_MAIN 上，先于子对象绘制，所以鱼会从场景前面游过去。
@@ -695,6 +796,10 @@ void drawScenery(lv_event_t *event)
     line.round_start = 1;
     line.round_end = 1;
 
+    // bitmap scenes are drawn by the bg layer; Bare draws nothing
+    if (aquarium.scene == SceneId::Bare || isBitmapScene(SceneIndex(aquarium.scene)))
+        return;
+
     switch (aquarium.scene)
     {
     case SceneId::Coral:
@@ -708,10 +813,6 @@ void drawScenery(lv_event_t *event)
         break;
     case SceneId::Dunes:
         drawDunes(ctx, dsc);
-        break;
-    case SceneId::Bare:
-    case SceneId::Neon:  // 位图背景由 bgObj 图层负责，这里不画东西
-    case SceneId::Reef:
         break;
     case SceneId::Seaweed:
     case SceneId::Count:
@@ -1250,16 +1351,19 @@ void swim(lv_timer_t *tick)
         aquarium.fpsMark = now;
     }
 
-    // 珊瑚礁动画：按 GIF 原始节奏 180 ms 换帧，解码后整块重绘。
-    if (aquarium.scene == SceneId::Reef)
+    // bitmap scenes: pacing comes from the file header, static scenes skip
+    if (isBitmapScene(SceneIndex(aquarium.scene)))
     {
-        aquarium.bgFrameTimer -= dt;
-        if (aquarium.bgFrameTimer <= 0.0f)
+        const SdSceneSpec *spec = sdSpecFor(SceneIndex(aquarium.scene));
+        if (spec && spec->frames > 1)
         {
-            aquarium.bgFrameTimer += SceneReefFrameMs * 0.001f;
-            aquarium.bgFrame = static_cast<uint8_t>((aquarium.bgFrame + 1) % SceneReefFrameCount);
-            showBitmap(aquarium, SceneReefRle + SceneReefOffsets[aquarium.bgFrame],
-                       reefFrameSize(aquarium.bgFrame));
+            aquarium.bgFrameTimer -= dt;
+            if (aquarium.bgFrameTimer <= 0.0f)
+            {
+                aquarium.bgFrameTimer += spec->frameMs * 0.001f;
+                aquarium.bgFrame = static_cast<uint8_t>((aquarium.bgFrame + 1) % spec->frames);
+                showSdFrame(aquarium, SceneIndex(aquarium.scene), aquarium.bgFrame);
+            }
         }
     }
 

@@ -1,12 +1,14 @@
 #include "network.h"
 #include "aquarium.h"
 #include "config.h"
+#include "sdcard.h"
 
 #include <Arduino.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <WebServer.h>
+#include <SD_MMC.h>
 #include <Update.h>
 #include <WiFi.h>
 
@@ -94,7 +96,7 @@ margin-right:6px;vertical-align:1px}
 <script>
 var $=function(i){return document.getElementById(i)};
 var updating=false;
-var SCENES=['🌿 海草丛','🪸 珊瑚礁','⛵ 沉船','💰 宝箱','🏜️ 沙丘','⬛ 纯黑','🌈 霓虹','🐠 珊瑚礁动画'];
+var SCENES=['🌿 海草丛','🪸 珊瑚礁','⛵ 沉船','💰 宝箱','🏜️ 沙丘','⬛ 纯黑','🌈 霓虹','🐠 珊瑚礁','🤖 机器人','🧸 布偶熊','🤿 潜水头盔'];
 function pickScene(i){ if(!updating) go('/api/scene?v='+i); }
 function buildScenes(){
  var h='';
@@ -180,6 +182,12 @@ void handleStatus()
     json += stats.deadFish;
     json += ",\"scene\":";
     json += stats.scene;
+    json += ",\"sd\":";
+    json += sdCardReady() ? 1 : 0;
+    json += ",\"sdUsed\":";
+    json += sdUsedMb();
+    json += ",\"sdTotal\":";
+    json += sdTotalMb();
     json += ",\"food\":";
     json += stats.foodPellets;
     json += ",\"bubbles\":";
@@ -252,6 +260,38 @@ void handleScene()
     }
     aquariumSetScene(static_cast<uint8_t>(value));
     sendJson("{\"ok\":1}");
+}
+
+// 调试用：确认 SD 卡挂上了、目录里能看到什么。
+void handleSdList()
+{
+    if (!sdCardReady())
+    {
+        sendJson("{\"ok\":0,\"error\":\"no card\"}");
+        return;
+    }
+
+    String json = "{\"ok\":1,\"type\":\"";
+    json += sdCardType();
+    json += "\",\"usedMb\":";
+    json += sdUsedMb();
+    json += ",\"totalMb\":";
+    json += sdTotalMb();
+    json += ",\"files\":[";
+
+    File root = SD_MMC.open("/");
+    bool first = true;
+    for (File entry = root.openNextFile(); entry; entry = root.openNextFile())
+    {
+        if (!first)
+            json += ",";
+        first = false;
+        json += "\"";
+        json += entry.name();
+        json += "\"";
+    }
+    json += "]}";
+    server.send(200, "application/json", json);
 }
 
 void handleDebugStarve()
@@ -372,6 +412,7 @@ bool startWebUi()
     server.on("/api/release", HTTP_GET, handleRelease);
     server.on("/api/salvage", HTTP_GET, handleSalvage);
     server.on("/api/scene", HTTP_GET, handleScene);
+    server.on("/api/sd", HTTP_GET, handleSdList);
     server.on("/api/wifi", HTTP_GET, handleWifi);
     server.on("/api/reboot", HTTP_GET, handleReboot);
     server.on("/api/debug/starve", HTTP_GET, handleDebugStarve);

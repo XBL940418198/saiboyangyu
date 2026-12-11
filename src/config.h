@@ -2,7 +2,7 @@
 
 // 产品信息
 constexpr char ProductName[] = "Cyber Fish";
-constexpr char ProductVersion[] = "v2.6.1";
+constexpr char ProductVersion[] = "v2.7.0";
 
 // 设备热点（手机直连用）
 constexpr char AccessPointSsid[] = "CyberFish-S3";

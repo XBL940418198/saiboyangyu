@@ -5,7 +5,7 @@
 // 同时在缸里的鱼数量上限，网页和鱼缸共用。
 constexpr uint8_t AquariumMaxFish = 6;
 // 底部场景数量，网页场景按钮和鱼缸共用。
-constexpr uint8_t AquariumSceneCount = 8;
+constexpr uint8_t AquariumSceneCount = 11;
 
 bool startAquarium();
 
