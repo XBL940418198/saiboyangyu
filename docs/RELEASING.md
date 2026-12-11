@@ -28,11 +28,16 @@
 2. 跑 `python tools/release.py 2.7.0 "本次发布的标题"`
    —— 它会改 `ProductVersion`、在 CHANGELOG 顶部插好骨架、commit、打 tag
 3. 编译 → 烧录 → 过一遍下面的回归清单
-4. 归档产物到 `release/`
-5. `git push origin main && git push origin v2.7.0`
-6. 在 GitHub 上建 Release，附上 `fish-vX.Y.Z-full.bin`
+4. 归档产物到 `release/`，并按命名规则生成 `full.bin`
+5. 写发布说明 `docs/releases/v2.7.0.md`（页面正文，会被脚本直接发布出去）
+6. `git push origin main && git push origin v2.7.0`
+7. `python tools/publish_release.py v2.7.0` —— 建 Release 并上传附件
 
-第 5、6 步必须手动：脚本不替你做远端操作，避免误推到错的分支。
+第 6、7 步分开是为了可回退：push 完先确认 CI / 仓库状态正常，再发布 Release。
+第 7 步需要 `GITHUB_TOKEN` 环境变量，且**只能调 API，SSH 密钥不行**。
+
+> Release 已存在时加 `--update` 只更新正文，不会重复建。
+> 发布正文改了想同步到已发布的 Release，就跑 `publish_release.py v2.7.0 --update`。
 
 ## 回归清单
 
