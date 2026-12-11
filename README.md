@@ -12,6 +12,10 @@
 
 ---
 
+<p align="center">
+  <img src="docs/images/device.jpg" width="380" alt="设备实拍：透明立方体里的鱼，底部是珊瑚礁场景">
+</p>
+
 ## 它是什么
 
 一块 240×240 的黑底小屏，里面养着鱼。不是屏保，是真的要喂——不喂会饿死，
@@ -67,6 +71,10 @@
 
 WiFi 网页控制台（内嵌在 flash 里，不依赖外网）：状态面板、投喂、惊吓、放鱼、清空、
 打捞死鱼、8 个场景切换、WiFi 配网、固件 OTA 升级、重启。
+
+<p align="center">
+  <img src="docs/images/console.png" width="320" alt="网页控制台">
+</p>
 
 ## 硬件
 
@@ -167,7 +175,8 @@ esptool.py --chip esp32s3 --port COM3 --before usb_reset \
 ├── lib/                    LVGL 8.4.0 + Arduino_GFX 1.4.7
 ├── docs/
 │   ├── HARDWARE.md         引脚与 BOM
-│   └── DEVELOPMENT.md      架构、玩法参数、编译烧录踩坑
+│   ├── DEVELOPMENT.md      架构、玩法参数、编译烧录踩坑
+│   └── images/             实拍与控制台截图
 ├── release/                可直接烧录的成品固件
 └── CHANGELOG.md
 ```
