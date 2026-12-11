@@ -179,7 +179,10 @@ esptool.py --chip esp32s3 --port COM3 --before usb_reset \
 ├── docs/
 │   ├── HARDWARE.md         引脚与 BOM
 │   ├── DEVELOPMENT.md      架构、玩法参数、编译烧录踩坑
+│   ├── RELEASING.md        版本规则、回归清单、发布流程
 │   └── images/             实拍与控制台截图
+├── tools/
+│   └── release.py          发布助手：同步版本号 + 写 CHANGELOG + 打 tag
 ├── release/                可直接烧录的成品固件
 └── CHANGELOG.md
 ```
