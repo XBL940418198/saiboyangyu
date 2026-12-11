@@ -628,14 +628,14 @@ constexpr SdSceneSpec SdScenes[] = {
 };
 constexpr uint8_t SdSceneCount = sizeof(SdScenes) / sizeof(SdScenes[0]);
 constexpr uint32_t SdHeaderSize = 12;
-constexpr uint32_t SdBlobLimit = 64 * 1024;
 
 static_assert(static_cast<uint8_t>(SceneId::Count) - static_cast<uint8_t>(SceneId::Neon) == SdSceneCount,
               "位图场景数量和 SdScenes 表对不上");
 
-File sdSceneFile;
-int8_t sdSceneOpen = -1;
-uint8_t *sdBlob = nullptr;
+constexpr uint32_t SdSceneLimit = 640 * 1024; // 整个场景文件缓存进 PSRAM，换帧不再碰卡
+uint8_t *sdSceneData = nullptr;
+uint32_t sdSceneBytes = 0;
+uint8_t sdSceneLoaded = 0xFF;
 
 constexpr uint8_t SceneIndex(SceneId id)
 {
@@ -667,66 +667,61 @@ void decodeRleInto(uint16_t *buffer, const uint8_t *source, uint32_t size)
     }
 }
 
-uint32_t readU32(File &file)
+bool loadSdScene(uint8_t scene)
 {
-    uint8_t raw[4] = {0, 0, 0, 0};
-    file.read(raw, 4);
-    return static_cast<uint32_t>(raw[0]) | (static_cast<uint32_t>(raw[1]) << 8) |
-           (static_cast<uint32_t>(raw[2]) << 16) | (static_cast<uint32_t>(raw[3]) << 24);
-}
-
-bool openSdScene(uint8_t index)
-{
-    if (!sdCardReady() || index >= SdSceneCount)
+    const SdSceneSpec *spec = sdSpecFor(scene);
+    if (!spec || !sdSceneData)
         return false;
-    if (sdSceneOpen == static_cast<int8_t>(index) && sdSceneFile)
+    if (sdSceneLoaded == scene)
         return true;
 
-    if (sdSceneFile)
-        sdSceneFile.close();
-    sdSceneOpen = -1;
-    sdSceneFile = SD_MMC.open(SdScenes[index].path, FILE_READ);
-    if (!sdSceneFile)
+    sdSceneLoaded = 0xFF;
+    sdSceneBytes = 0;
+
+    File file = SD_MMC.open(spec->path, FILE_READ);
+    if (!file)
         return false;
-    sdSceneOpen = static_cast<int8_t>(index);
+
+    const size_t size = file.size();
+    if (size < SdHeaderSize || size > SdSceneLimit)
+    {
+        file.close();
+        return false;
+    }
+
+    const size_t got = file.read(sdSceneData, size);
+    file.close();
+    if (got != size)
+        return false;
+
+    sdSceneBytes = static_cast<uint32_t>(size);
+    sdSceneLoaded = scene;
     return true;
 }
 
 bool showSdFrame(Aquarium &aquarium, uint8_t scene, uint8_t frame)
 {
     const SdSceneSpec *spec = sdSpecFor(scene);
-    if (!spec || !aquarium.bgBuffer || !aquarium.bgObj || !sdBlob)
+    if (!spec || !aquarium.bgBuffer || !aquarium.bgObj)
         return false;
-    if (frame >= spec->frames)
-        return false;
-
-    const uint8_t index = static_cast<uint8_t>(scene - SceneIndex(SceneId::Neon));
-    if (!openSdScene(index))
+    if (frame >= spec->frames || !loadSdScene(scene))
         return false;
 
     const uint32_t frames = spec->frames;
     const uint32_t dataBase = SdHeaderSize + 4u * frames;
+    auto offsetAt = [&](uint32_t index) {
+        const uint8_t *p = sdSceneData + SdHeaderSize + 4u * index;
+        return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+               (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+    };
 
-    if (!sdSceneFile.seek(SdHeaderSize + 4u * frame))
-        return false;
-    const uint32_t begin = readU32(sdSceneFile);
-    uint32_t end = static_cast<uint32_t>(sdSceneFile.size()) - dataBase;
-    if (frame + 1 < frames)
-    {
-        if (!sdSceneFile.seek(SdHeaderSize + 4u * (frame + 1)))
-            return false;
-        end = readU32(sdSceneFile);
-    }
-    if (end <= begin || end - begin > SdBlobLimit)
+    const uint32_t begin = offsetAt(frame);
+    const uint32_t end = (frame + 1 < frames) ? offsetAt(frame + 1) : sdSceneBytes - dataBase;
+    if (end <= begin || dataBase + end > sdSceneBytes)
         return false;
 
-    const uint32_t size = end - begin;
-    if (!sdSceneFile.seek(dataBase + begin))
-        return false;
-    if (sdSceneFile.read(sdBlob, size) != size)
-        return false;
-
-    decodeRleInto(reinterpret_cast<uint16_t *>(aquarium.bgBuffer), sdBlob, size);
+    decodeRleInto(reinterpret_cast<uint16_t *>(aquarium.bgBuffer), sdSceneData + dataBase + begin,
+                  end - begin);
     lv_obj_invalidate(aquarium.bgObj); // 画布变了，必须整块重绘
     return true;
 }
@@ -736,8 +731,8 @@ bool buildBitmapBackground(Aquarium &aquarium)
     constexpr size_t pixels = 240u * 240u;
     aquarium.bgBuffer =
         static_cast<uint8_t *>(heap_caps_malloc(pixels * sizeof(uint16_t), MALLOC_CAP_SPIRAM));
-    sdBlob = static_cast<uint8_t *>(heap_caps_malloc(SdBlobLimit, MALLOC_CAP_SPIRAM));
-    if (!aquarium.bgBuffer || !sdBlob)
+    sdSceneData = static_cast<uint8_t *>(heap_caps_malloc(SdSceneLimit, MALLOC_CAP_SPIRAM));
+    if (!aquarium.bgBuffer || !sdSceneData)
         return false;
 
     aquarium.bgDsc.header.cf = LV_IMG_CF_TRUE_COLOR;

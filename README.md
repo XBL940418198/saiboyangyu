@@ -64,16 +64,20 @@
 | 3 | 宝箱 | 程序化，箱体 + 锁扣 + 散落金币 |
 | 4 | 沙丘 | 程序化，3 层弧形沙丘 + 卵石 |
 | 5 | 纯黑 | 什么都不画 |
-| 6 | 霓虹 | 位图，RLE 存储 10 KB |
-| 7 | 珊瑚礁动画 | 8 帧循环动画，RLE 存储 74 KB |
+| 6 | 霓虹 | 位图，SD 卡 `/scenes/neon.bin` |
+| 7 | 珊瑚礁动画 | 8 帧循环，`reef.bin` |
+| 8 | 机器人 | 8 帧循环，`robot.bin` |
+| 9 | 布偶熊 | 8 帧循环，`bear.bin` |
+| 10 | 潜水头盔 | 8 帧循环，`helmet.bin` |
 
-程序化场景的几何用**确定性哈希**生成，不存数组、不占 RAM；位图背景存 flash，
-开机解进 PSRAM，静态图和动画共用同一块 240×240 画布。
+程序化场景的几何用**确定性哈希**生成，不存数组、不占 RAM。位图场景的数据**不占 flash**，
+全部放在 SD 卡上：切场景时整个文件一次读进 PSRAM，之后换帧只做内存解码。
+没插卡时位图场景显示黑底，其它功能不受影响。
 
 **控制台**
 
 WiFi 网页控制台（内嵌在 flash 里，不依赖外网）：状态面板、投喂、惊吓、放鱼、清空、
-打捞死鱼、8 个场景切换、WiFi 配网、固件 OTA 升级、重启。
+打捞死鱼、11 个场景切换、SD 卡状态、WiFi 配网、固件 OTA 升级、重启。
 
 <p align="center">
   <img src="docs/images/console.png" width="320" alt="网页控制台">
@@ -173,8 +177,7 @@ esptool.py --chip esp32s3 --port COM3 --before usb_reset \
 │   ├── splash.cpp          开机画面
 │   ├── aquarium_fish.h     8 种鱼贴图（RGB565 + A8）
 │   ├── fish_names.h        8 个中文名字位图
-│   ├── scene_neon.h        霓虹背景 RLE
-│   └── scene_reef.h        珊瑚礁动画 8 帧 RLE
+│   └── sdcard.cpp          SDMMC 1-bit 挂载
 ├── lib/                    LVGL 8.4.0 + Arduino_GFX 1.4.7
 ├── docs/
 │   ├── HARDWARE.md         引脚与 BOM
@@ -183,7 +186,9 @@ esptool.py --chip esp32s3 --port COM3 --before usb_reset \
 │   └── images/             实拍与控制台截图
 ├── tools/
 │   └── release.py          发布助手：同步版本号 + 写 CHANGELOG + 打 tag
-├── release/                可直接烧录的成品固件
+├── release/
+│   ├── fish-vX.Y.Z-*.bin   可直接烧录的成品固件
+│   └── scenes/             位图场景 .bin，拷到卡的 /scenes/
 └── CHANGELOG.md
 ```
 
@@ -233,6 +238,7 @@ esptool.py --chip esp32s3 --port COM3 --before usb_reset \
   做 HSV 色相旋转得到的
 - 程序化场景、位图背景转换、场景系统、养成与死亡机制、网页控制台与 OTA 为本项目新增
 - 中文名字位图由系统字体渲染成 15 px 点阵，仓库**不包含任何字体文件**
+- 位图场景文件放在 `release/scenes/`，拷到卡的 `/scenes/` 目录即可使用
 - 位图场景（霓虹 / 珊瑚礁动画）来源于 AI 生成的素材图，经缩放、调色与压缩处理
 
 ## 免责与更正
