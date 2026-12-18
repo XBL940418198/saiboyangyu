@@ -17,6 +17,16 @@ namespace
 WebServer server(80);
 DNSServer dnsServer;
 Preferences prefs;
+// ---- WiFi 连接状态：网页弹窗要能看到「正在连 / 成功 / 失败原因」 ----
+enum class WifiState : uint8_t { Idle = 0, Connecting = 1, Connected = 2, Failed = 3 };
+
+WifiState wifiState = WifiState::Idle;
+char wifiMessage[96] = "";
+uint32_t wifiAttemptMs = 0;
+uint8_t wifiReason = 0;
+
+constexpr uint32_t WifiTimeoutMs = 16000;
+
 bool webReady = false;
 
 // 页面放在 flash 里，不占 RAM。
@@ -48,6 +58,11 @@ padding:11px 12px;font-size:14px;margin-top:8px}
 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#3d5a6a;
 margin-right:6px;vertical-align:1px}
 .on{background:#2ee6a8;box-shadow:0 0 8px #2ee6a8}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.78);display:none;align-items:center;justify-content:center;padding:22px;z-index:99}
+.modal.show{display:flex}
+.mbox{width:100%;max-width:330px;background:#0c141d;border:1px solid #1e3a5f;border-radius:16px;padding:18px 16px}
+.mbox h3{margin:0 0 8px;font-size:16px;color:#e6f7ff}
+.mbox p{margin:0 0 14px;font-size:13px;line-height:1.65;color:#88abc0;white-space:pre-line}
 .foot{text-align:center;color:#33505f;font-size:11px;margin-top:16px}
 .sizes{margin-top:11px;display:flex;flex-wrap:wrap;gap:6px}
 .sizes i{font-style:normal;background:#0a1a22;border-radius:7px;padding:4px 9px;font-size:12px;color:#5fe3c8}
@@ -76,7 +91,7 @@ margin-right:6px;vertical-align:1px}
 
 <div class="card"><h2>底部场景</h2><div class="scn" id="scn"></div></div>
 
-<div class="card"><h2>连接家里 WiFi</h2>
+<div class="card"><h2>连接家里 WiFi</h2><div id="wifiNow" style="font-size:12px;color:#5f8496;margin:-2px 0 4px">—</div>
 <input id="s" placeholder="WiFi 名称">
 <input id="p" type="password" placeholder="密码">
 <div class="row">
@@ -93,6 +108,9 @@ margin-right:6px;vertical-align:1px}
 
 <div class="foot" id="ver"></div>
 <div class="foot"><a href="#" onclick="dbgStarve();return false" style="color:#2a4352;text-decoration:none">测试：让一条鱼饿死</a></div>
+<div class="modal" id="wifiModal"><div class="mbox">
+<h3 id="wmTitle">连接中</h3><p id="wmBody"></p>
+<button onclick="closeWifiModal()">关闭</button></div></div>
 <script>
 var $=function(i){return document.getElementById(i)};
 var updating=false;
@@ -116,13 +134,35 @@ function refresh(){
   for(var i=0;i<SCENES.length;i++){ var b=$('sc'+i); if(b) b.className=(i===sc)?'sel':''; }
   $('dot').className='dot on';
   $('conn').textContent = j.sta ? ('已连 '+j.ssid+' · '+j.ip) : '热点已开 · 192.168.4.1';
+  $('wifiNow').textContent = j.sta ? ('已连接 '+j.ssid+' · '+j.ip+' · '+j.rssi+' dBm')
+    : (j.wstate===1 ? '正在连接…' : (j.wstate===3 ? ('未连接：'+(j.wmsg||'')) : '未连接（只用热点）'));
   $('ver').textContent='固件 '+j.ver+' · '+j.fps+' fps · 运行 '+j.up+'s';
  }).catch(function(){ $('dot').className='dot'; $('conn').textContent='连接断开'; });
 }
+function wifiModal(t, b){ $('wmTitle').textContent=t; $('wmBody').textContent=b; $('wifiModal').classList.add('show'); }
+function closeWifiModal(){ $('wifiModal').classList.remove('show'); }
+var wifiTimer=null;
 function saveWifi(){
  var s=$('s').value.trim(), p=$('p').value;
  if(!s){ alert('请填写 WiFi 名称'); return; }
- go('/api/wifi?ssid='+encodeURIComponent(s)+'&pass='+encodeURIComponent(p));
+ wifiModal('正在连接 '+s, '请稍候，最多等 16 秒…');
+ fetch('/api/wifi?ssid='+encodeURIComponent(s)+'&pass='+encodeURIComponent(p))
+  .then(function(r){return r.json()})
+  .then(function(){ if(wifiTimer) clearInterval(wifiTimer); var tries=0;
+    wifiTimer=setInterval(function(){
+      tries++;
+      fetch('/api/wifistate').then(function(r){return r.json()}).then(function(j){
+        if(j.state===2){ clearInterval(wifiTimer); wifiTimer=null;
+          wifiModal('✅ 已连接 '+s, '设备 IP：'+j.ip+'\n信号强度：'+j.rssi+' dBm\n\n以后用这个地址访问控制台');
+        } else if(j.state===3){ clearInterval(wifiTimer); wifiTimer=null;
+          wifiModal('❌ 连接失败', (j.msg||'原因未知')+'\n\n请检查名称和密码后重试');
+        } else if(tries>=24){ clearInterval(wifiTimer); wifiTimer=null;
+          wifiModal('⏱ 连接超时', '设备没有回应，可能信号太弱');
+        }
+      }).catch(function(){ if(tries>=24){ clearInterval(wifiTimer); wifiModal('⏱ 连接超时','设备没有回应'); } });
+    }, 800);
+  })
+  .catch(function(){ wifiModal('请求失败','连不上设备，请确认手机还连着设备热点'); });
 }
 function reboot(){
  if(!confirm('确定重启设备？鱼群状态会保留。')) return;
@@ -206,6 +246,12 @@ void handleStatus()
     json += "]";
     json += ",\"sta\":";
     json += sta ? 1 : 0;
+    json += ",\"wstate\":";
+    json += static_cast<uint8_t>(wifiState);
+    json += ",\"wmsg\":\"";
+    json += wifiMessage;
+    json += "\",\"rssi\":";
+    json += sta ? WiFi.RSSI() : 0;
     json += ",\"ssid\":\"";
     json += sta ? WiFi.SSID() : String();
     json += "\",\"ip\":\"";
@@ -339,6 +385,62 @@ void handleUpdateFinish()
     ESP.restart();
 }
 
+String wifiReasonText(uint8_t reason)
+{
+    switch (reason)
+    {
+    case 201:
+        return "找不到这个 WiFi（确认一下名字，且必须是 2.4GHz）";
+    case 15:
+    case 204:
+    case 3:
+    case 2:
+        return "密码不对，或者路由器用了不兼容的加密方式";
+    case 202:
+        return "认证失败，密码可能错误";
+    case 8:
+    case 4:
+        return "信号太弱，连接超时";
+    default:
+        return "连接失败（原因码 " + String(reason) + "）";
+    }
+}
+
+void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info)
+{
+    if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED)
+        wifiReason = info.wifi_sta_disconnected.reason;
+    else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP)
+        wifiReason = 0;
+}
+
+void beginWifiAttempt()
+{
+    wifiState = WifiState::Connecting;
+    wifiAttemptMs = millis();
+    wifiReason = 0;
+    wifiMessage[0] = 0;
+}
+
+void pollWifiState()
+{
+    if (wifiState != WifiState::Connecting)
+        return;
+
+    if (WiFi.status() == WL_CONNECTED)
+    {
+        wifiState = WifiState::Connected;
+        snprintf(wifiMessage, sizeof(wifiMessage), "%s", WiFi.SSID().c_str());
+        return;
+    }
+
+    if (millis() - wifiAttemptMs < WifiTimeoutMs)
+        return;
+
+    wifiState = WifiState::Failed;
+    snprintf(wifiMessage, sizeof(wifiMessage), "%s", wifiReasonText(wifiReason).c_str());
+}
+
 void handleWifi()
 {
     String ssid = server.arg("ssid");
@@ -351,6 +453,8 @@ void handleWifi()
         prefs.remove("pass");
         WiFi.disconnect(true, false);
         WiFi.mode(WIFI_AP);
+        wifiState = WifiState::Idle;
+        wifiMessage[0] = 0;
         sendJson("{\"ok\":1,\"sta\":0}");
         return;
     }
@@ -359,7 +463,23 @@ void handleWifi()
     prefs.putString("pass", pass);
     WiFi.mode(WIFI_AP_STA);
     WiFi.begin(ssid.c_str(), pass.c_str());
-    sendJson("{\"ok\":1,\"sta\":1}");
+    beginWifiAttempt();
+    sendJson("{\"ok\":1,\"state\":1}");
+}
+
+void handleWifiState()
+{
+    const bool connected = WiFi.status() == WL_CONNECTED;
+    String json = "{\"state\":";
+    json += static_cast<uint8_t>(wifiState);
+    json += ",\"msg\":\"";
+    json += wifiMessage;
+    json += "\",\"ip\":\"";
+    json += connected ? WiFi.localIP().toString() : String();
+    json += "\",\"rssi\":";
+    json += connected ? WiFi.RSSI() : 0;
+    json += "}";
+    sendJson(json);
 }
 
 void handleReboot()
@@ -398,9 +518,13 @@ bool startWebUi()
         return false;
     }
     WiFi.setSleep(false); // 关掉省电，网页响应才跟手
+    WiFi.onEvent(onWifiEvent);
 
     if (!ssid.isEmpty())
+    {
         WiFi.begin(ssid.c_str(), pass.c_str());
+        beginWifiAttempt();
+    }
 
     dnsServer.start(53, "*", WiFi.softAPIP());
 
@@ -414,6 +538,7 @@ bool startWebUi()
     server.on("/api/scene", HTTP_GET, handleScene);
     server.on("/api/sd", HTTP_GET, handleSdList);
     server.on("/api/wifi", HTTP_GET, handleWifi);
+    server.on("/api/wifistate", HTTP_GET, handleWifiState);
     server.on("/api/reboot", HTTP_GET, handleReboot);
     server.on("/api/debug/starve", HTTP_GET, handleDebugStarve);
     server.on("/api/update", HTTP_POST, handleUpdateFinish, handleUpdateUpload);
@@ -435,4 +560,5 @@ void pollWebUi()
         return;
     dnsServer.processNextRequest();
     server.handleClient();
+    pollWifiState();
 }
