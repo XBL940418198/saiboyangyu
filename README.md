@@ -54,7 +54,7 @@
 两级震动识别的阈值是实测校准的：静置噪声只有 0.001 g / 0.5–4.2 °/s，
 所以日常走动、空调震动不会误触发。
 
-**场景**（8 个，网页一键切换，选择跨重启保持）
+**场景**（11 个，网页一键切换，选择跨重启保持）
 
 | # | 场景 | 实现 |
 |---|---|---|
@@ -133,7 +133,7 @@ esptool.py --chip esp32s3 --port COM3 --before usb_reset --baud 460800 \
 
 ```bash
 esptool.py --chip esp32s3 --port COM3 --before usb_reset \
-  write_flash 0x0 release/fish-v2.6.0-full.bin
+  write_flash 0x0 release/fish-v2.7.1-full.bin
 ```
 
 后续升级可以用网页 OTA，不用再接线。USB 烧录遇到
@@ -155,13 +155,15 @@ esptool.py --chip esp32s3 --port COM3 --before usb_reset \
 
 | 接口 | 作用 |
 |---|---|
-| `/api/status` | 鱼数、死鱼数、体型、帧率、场景、IP、内存、版本 |
+| `/api/status` | 鱼数、死鱼数、体型、帧率、场景、SD 卡、IP、内存、版本 |
 | `/api/feed` | 投食（掉 4 颗） |
 | `/api/scare` | 惊吓，所有鱼逃出屏幕 |
 | `/api/clear` · `/api/release` | 清空鱼缸 / 放一条鱼 |
 | `/api/salvage` | 打捞饿死的鱼 |
-| `/api/scene?v=N` | 切换场景 0–7 |
+| `/api/scene?v=N` | 切换场景 0–10 |
+| `/api/sd` | SD 卡状态与 `/scenes` 文件列表 |
 | `/api/wifi?ssid=&pass=` | 保存 WiFi（空串=清除） |
+| `/api/wifistate` | 配网状态：连接中 / 成功（IP、RSSI）/ 失败（原因） |
 | `/api/reboot` | 重启 |
 | `/api/update` | **POST** multipart 字段 `firmware`，OTA 升级 |
 
@@ -183,9 +185,12 @@ esptool.py --chip esp32s3 --port COM3 --before usb_reset \
 │   ├── HARDWARE.md         引脚与 BOM
 │   ├── DEVELOPMENT.md      架构、玩法参数、编译烧录踩坑
 │   ├── RELEASING.md        版本规则、回归清单、发布流程
+│   ├── releases/           各版本发布说明
 │   └── images/             实拍与控制台截图
 ├── tools/
-│   └── release.py          发布助手：同步版本号 + 写 CHANGELOG + 打 tag
+│   ├── convert_gif.py      GIF/帧序列 → 240×240 RLE 场景 .bin
+│   ├── release.py          发布助手：同步版本号 + 写 CHANGELOG + 打 tag
+│   └── publish_release.py  创建 GitHub Release 并上传固件附件
 ├── release/
 │   ├── fish-vX.Y.Z-*.bin   可直接烧录的成品固件
 │   └── scenes/             位图场景 .bin，拷到卡的 /scenes/

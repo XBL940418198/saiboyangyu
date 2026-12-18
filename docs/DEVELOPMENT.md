@@ -280,9 +280,10 @@ growth -= 0.00016f * growth * dt
 只能通过手机：`GET /api/salvage` 或页面按钮「打捞死鱼（N）」。
 只清死鱼，活鱼不受影响。清理后 `returnDelay=1.1s`，之后新鱼会自然游进来。
 
-### 5.7 底部场景（v2.4.0，可切换）
+### 5.7 底部场景（11 个，可切换）
 
-**6 个场景，全部程序化绘制，零 flash 开销**，网页一键切换并存入 NVS（重启后保持）。
+场景 0–5 为**程序化绘制，零 flash 开销**；场景 6–10 为 **SD 卡上的位图场景**（见 5.7.1）。
+全部在网页一键切换，选择存入 NVS（重启后保持）。
 
 | 编号 | 场景 | 画法 |
 |---|---|---|
@@ -391,17 +392,20 @@ NVS 命名空间 **`fishaq`**，key **`school`**，25 字节定长：```
 | **v2.4.0** | **可切换场景**：海草丛 / 珊瑚礁 / 沉船 / 宝箱 / 沙丘 / 纯黑，网页一键切换并记忆 |
 | **v2.5.0** | **位图背景**：用户提供的霓虹珊瑚图转成 RLE（10 KB），解到 PSRAM 当静态图层 |
 | **v2.6.0** | **珊瑚礁循环动画**：8 帧 GIF 转 RLE（74 KB），180 ms/帧循环，海草会摆 |
+| **v2.6.1** | **珊瑚礁动画配色修正**：改按像素最大通道归一化，修掉 35% 像素通道溢出导致偏白；RLE 74 → 137 KB |
+| **v2.7.0** | **位图场景迁到 SD 卡**：SDMMC 1-bit（GPIO2/38/1）、`/scenes/*.bin`、整场景缓存进 PSRAM；新增机器人 / 布偶熊 / 潜水头盔 |
+| **v2.7.1** | **配网状态可见化**：`/api/wifistate` + 网页弹窗（成功带 IP/RSSI、失败带原因码翻译） |
 
 ### 实测性能基线
 
 | 场景 | 帧率 |
 |---|---|
-| 6 条鱼 + 程序化场景 + 6 个名字 | **26–28 fps**（6 个场景都一样；LVGL timer 33ms，理论上限 30） |
-| 6 条鱼 + 位图动画背景（8 帧 5.5fps） | **25–26 fps**（每帧换图要整屏重绘，掉 1–2 帧） |
+| 6 条鱼 + 程序化场景（0–5） | **26–28 fps**（LVGL timer 33ms，理论上限 30） |
+| 6 条鱼 + 位图场景（整场景缓存后，24–28 fps） | 霓虹 28 / 珊瑚礁 26 / 机器人 25 / 布偶熊 24 / 潜水头盔 25 |
 | 8 条鱼（历史版本） | 22–25 fps |
-| 加 OTA 代码后 | 27 fps，无变化 |
 
-Flash 占用 **1.17 MB / 3.34 MB（35%）**，RAM **114 KB / 327 KB（34%）**，剩余约 213 KB。
+Flash 占用 **1.26 MB / 3.34 MB（37%）**，RAM **114 KB / 327 KB（35%）**，剩余约 213 KB。
+PSRAM 额外占用：位图场景缓存上限 640 KB + 240×240 画布 112.5 KB + 鱼绘制缓冲 ~78 KB。
 
 ---
 
@@ -489,10 +493,10 @@ curl -F "firmware=@D:/tmpfw/out/fish25.ino.bin" http://10.52.24.72/api/update
 返回 `{"ok":1}` 后约 10 秒设备重启。
 
 **注意事项**
-- **只传 app bin**（约 1.17 MB），**不要传合并镜像**
+- **只传 app bin**（约 1.26 MB），**不要传合并镜像**
 - 上传期间屏幕冻结约 13 秒（单任务，LVGL 抽不出时间刷屏），属正常
 - 失败不会变砖：`Update.end(true)` 之前任何错误都不会切启动分区，设备继续跑旧固件
-- 实测 1.17 MB 上传约 13 秒（链路好时）
+- 实测 1.26 MB 上传约 13 秒（链路好时）
 
 **⚠️ 链路差时 OTA 会卡死**
 这台设备的 WiFi 实测波动很大（ping 从 40 ms 到 1800 ms 都出现过）。链路差时上传会中途断掉，
@@ -577,7 +581,7 @@ Start-Sleep -Milliseconds 200; $p.RtsEnable=$false; $p.Close()
 | spiffs | 0x670000 | 1.5 MB |
 | coredump | 0x7F0000 | 64 KB |
 
-app0/app1 都是 3 MB，当前固件 1.17 MB，OTA 余量充足。
+app0/app1 都是 3 MB，当前固件约 1.26 MB，OTA 余量充足。
 
 ---
 
@@ -588,23 +592,27 @@ app0/app1 都是 3 MB，当前固件 1.17 MB，OTA 余量充足。
 | 接口 | 作用 |
 |---|---|
 | `/` | 控制网页（内嵌在 flash，约 4 KB） |
-| `/api/status` | 状态：`fish` 活鱼数、`dead` 死鱼数、`food` 鱼食、`bubbles` 气泡、`feeding`、`fps`、`grow[]` 每条鱼体型百分比、`sta`、`ssid`、`ip`、`heap`、`up` 运行秒数、`ver` |
+| `/api/status` | 状态：`fish` 活鱼数、`dead` 死鱼数、`scene` 当前场景、`sd`/`sdUsed`/`sdTotal`、`food` 鱼食、`bubbles` 气泡、`feeding`、`fps`、`grow[]` 每条鱼体型百分比、`sta`、`wstate`、`wmsg`、`rssi`、`ssid`、`ip`、`heap`、`up` 运行秒数、`ver` |
 | `/api/feed` | 投食（掉 4 颗） |
 | `/api/scare` | 惊吓（取消投食、所有鱼逃出屏幕） |
 | `/api/clear` | 清空鱼缸 |
 | `/api/release` | 立刻放一条鱼进来 |
 | `/api/salvage` | **打捞饿死的鱼**（活鱼不受影响） |
-| `/api/scene?v=N` | **切换底部场景**：0 海草 / 1 珊瑚 / 2 沉船 / 3 宝箱 / 4 沙丘 / 5 纯黑 / 6 霓虹 / 7 珊瑚礁动画 |
+| `/api/scene?v=N` | **切换底部场景**：0 海草 / 1 珊瑚 / 2 沉船 / 3 宝箱 / 4 沙丘 / 5 纯黑 / 6 霓虹 / 7 珊瑚礁 / 8 机器人 / 9 布偶熊 / 10 潜水头盔 |
+| `/api/sd` | SD 卡状态与 `/scenes` 目录文件列表 |
 | `/api/wifi?ssid=&pass=` | 保存并连接家里 WiFi（空串=清除） |
+| `/api/wifistate` | 配网状态：`state` 0 空闲 / 1 连接中 / 2 已连 / 3 失败，`msg`、`ip`、`rssi` |
 | `/api/reboot` | 重启设备 |
 | `/api/debug/starve` | **测试用**：让一条活鱼 6 秒内饿死 |
 | `/api/update` | **POST**，multipart 字段名 `firmware`，OTA 升级 |
 
 `/api/status` 示例：
 ```json
-{"fish":6,"dead":0,"food":0,"bubbles":3,"feeding":0,"fps":27,
- "grow":[26,28,19,31,19,19],"sta":1,"ssid":"CHENGLING",
- "ip":"10.52.24.72","heap":189000,"up":120,"ver":"v2.2.0"}
+{"fish":6,"dead":0,"scene":7,"sd":1,"sdUsed":1,"sdTotal":3773,
+ "food":0,"bubbles":3,"feeding":0,"fps":26,
+ "grow":[26,28,19,31,19,19],"sta":1,"wstate":2,"wmsg":"CHENGLING",
+ "rssi":-58,"ssid":"CHENGLING","ip":"10.52.24.72","heap":189000,
+ "up":120,"ver":"v2.7.1"}
 ```
 
 ---
@@ -622,25 +630,45 @@ app0/app1 都是 3 MB，当前固件 1.17 MB，OTA 余量充足。
 ## 11. 文件清单
 
 ```
-D:\个人文件\透明小电视\赛博养鱼\fish-25.4mm\
-├── HANDOFF.md              ← 本文档
-├── README.md               ← 厂商原始说明（内容已过时，仅存档）
-├── platformio.ini          ← PlatformIO 配置（本机没装，仅供参考）
-├── src\                    ← 源码，9120 行
-│   ├── main.cpp / display.* / interaction.* / aquarium.*
-│   ├── network.* / splash.* / config.h
-│   ├── aquarium_fish.h     ← 8 种鱼贴图，756 KB
-│   └── fish_names.h        ← 8 个中文名字位图
+D://个人文件//透明小电视//赛博养鱼//fish-25.4mm//
+├── HANDOFF.md              ← 交接总览（引脚、源码、编译烧录、工具索引）
+├── README.md               ← 仓库门面：特性、快速开始、接口表
+├── CHANGELOG.md            ← 逐版更新日志
+├── LICENSE                 ← MIT
+├── platformio.ini          ← PlatformIO 配置（备选构建路径，未实测）
+├── src\                    ← 源码，约 9.8 千行（含贴图/名字数据）
+│   ├── main.cpp            启动顺序（SD → 显示 → 网络 → 开机画面 → 鱼缸 → 交互）
+│   ├── display.*           ST7789 + LVGL 移植（引脚在 display.cpp 顶部）
+│   ├── interaction.*       IMU 校准 / 两级震动 + 麦克风拍手（阈值在 interaction.cpp 顶部）
+│   ├── aquarium.*          鱼群状态机、逐像素渲染、场景、NVS 持久化（参数在 aquarium.cpp 顶部）
+│   ├── network.*           WiFi / WebServer / 内嵌网页 / OTA / 配网状态机
+│   ├── sdcard.*            SDMMC 1-bit 挂载（GPIO2/38/1）
+│   ├── splash.*            开机画面
+│   ├── config.h            版本号、热点 SSID/密码、主机名
+│   ├── aquarium_fish.h     8 种鱼贴图（RGB565 + A8，约 756 KB）
+│   └── fish_names.h        8 个中文名字位图（约 3.4 KB）
 ├── lib\
 │   ├── lvgl-8.4.0\
 │   └── Arduino_GFX-1.4.7\
-└── release\                ← 最新可烧录固件
-    ├── fish-v2.6.0-app.bin ← ★ OTA 上传用这个
-    ├── bootloader.bin      ← 仅 USB 全片烧录需要
-    └── partitions.bin      ← 仅 USB 全片烧录需要
+├── docs\
+│   ├── HARDWARE.md         引脚、外设寄存器、分区表、FQBN 对照
+│   ├── DEVELOPMENT.md      本文件：架构、玩法参数、编译烧录踩坑
+│   ├── RELEASING.md        版本号规则、回归清单、发布流程
+│   ├── releases\           各版本发布说明
+│   └── images\             实拍与控制台截图
+├── tools\
+│   ├── convert_gif.py      GIF / 帧序列 → 240×240 RLE 场景 .bin
+│   ├── release.py          发布助手（同步 ProductVersion + CHANGELOG + tag）
+│   └── publish_release.py  调 GitHub API 建 Release 并上传附件
+└── release\
+    ├── fish-v2.7.1-app.bin  ← ★ OTA 上传用
+    ├── fish-v2.7.1-full.bin ← USB 单文件直刷（0x0）
+    ├── bootloader.bin       ← USB 分片烧录用
+    ├── partitions.bin
+    └── scenes\              ← 拷到 SD 卡 /scenes/ 的 5 个场景文件
 
-D:\个人文件\透明小电视\固件备份\
-├── fish-v1.1.0\ … fish-v2.6.0\   ← 每个版本的历史产物
+D://个人文件//透明小电视//固件备份//
+├── fish-v1.1.0\ … fish-v2.7.1\   ← 每个版本的历史产物
 └── CyberTank-AIO-v3.1.0-完整备份.bin  ← 换固件前的原始备份
 ```
 
@@ -658,6 +686,8 @@ D:\个人文件\透明小电视\固件备份\
 8. **`MaxSpriteSpan` 必须随 `MaxScale` 放大**，否则鱼长大后包围盒溢出共享绘制缓冲（会花屏/越界）。当前 = `int((100+64)*1.12)+44 = 227`，缓冲 `(227+2)²×1.5 = 78 KB` PSRAM。
 9. **`/api/debug/starve` 是测试入口**，正式发布前应删除（网页页脚那行小字也要删）。
 10. **Arduino core 是 2.0.17-cn**（国内镜像版），API 与官方 2.0.17 一致。
+11. **SD 卡必须 FAT32**：exFAT / NTFS 挂不上，`SD_MMC.begin` 不会替你格式化。没插卡程序照常运行，只是位图场景（6–10）黑底。
+12. **场景文件上限 640 KB**：`SdSceneLimit`，整个 `.bin` 会被一次读进 PSRAM 缓存，超限会被拒载。
 
 ---
 

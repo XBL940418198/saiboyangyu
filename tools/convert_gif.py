@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""把 GIF（或一组 JPG 帧）转成固件用的 RLE 背景头文件。
+"""把 GIF（或一组 JPG 帧）转成 240×240 RLE 场景文件。
 
 用法:
-    python tools/convert_gif.py 输入.gif src/scene_robot.h SceneRobot --ms 170
-    python tools/convert_gif.py 帧目录/ src/scene_x.h SceneX --ms 180
+    python tools/convert_gif.py 输入.gif release/scenes/robot.bin --ms 170
+    python tools/convert_gif.py 输入.gif src/scene_robot.h SceneRobot --ms 170   # 旧版头文件输出
+    python tools/convert_gif.py 帧目录/ release/scenes/x.bin --ms 180
 
 输入要求：正方形最好（非正方形会按比例居中，两侧留黑）；
 帧数不限；每一帧会被缩放到 240×240。
